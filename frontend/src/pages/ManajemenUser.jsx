@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { apiJson, getStoredUser } from '../lib/api';
+import React, { useState, useEffect, useRef } from 'react';
+import { apiFetch, apiJson, getStoredUser } from '../lib/api';
 import theme from '../styles/theme';
 
 export default function ManajemenUser() {
@@ -10,6 +10,9 @@ export default function ManajemenUser() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importResults, setImportResults] = useState(null);
+  const importInputRef = useRef(null);
 
   // Filtering
   const [roleFilter, setRoleFilter] = useState('all'); // 'all' | 'mahasiswa' | 'dosen' | 'admin'
@@ -30,7 +33,6 @@ export default function ManajemenUser() {
     jabatan: 'Asisten Ahli',
     // Mahasiswa
     nim: '',
-    prodi: '',
     // Shared
     nama: '',
   });
@@ -38,6 +40,10 @@ export default function ManajemenUser() {
   // Modal Delete Confirmation
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetLoading, setResetLoading] = useState(false);
+  const [temporaryPassword, setTemporaryPassword] = useState('');
+  const [resetError, setResetError] = useState('');
 
   // Fetch Users & Prodi list
   const fetchUsers = async () => {
@@ -54,6 +60,67 @@ export default function ManajemenUser() {
       setError(err.message || 'Gagal memuat daftar pengguna.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDownloadTemplate = async () => {
+    setError('');
+    try {
+      const response = await apiFetch('/api/admin/users/template');
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.message || 'Gagal mengunduh template Excel.');
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'template_akun_lectura.xlsx';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err.message || 'Gagal mengunduh template Excel.');
+    }
+  };
+
+  const handleImportFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setSuccessMsg('');
+    setImportResults(null);
+    setImporting(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const result = await apiJson('/api/admin/users/import', {
+        method: 'POST',
+        body: formData,
+      });
+      setImportResults(result);
+      setSuccessMsg(`Impor selesai: ${result.berhasil_count} berhasil, ${result.gagal_count} gagal.`);
+      await fetchUsers();
+    } catch (err) {
+      setError(err.message || 'Gagal mengimpor akun dari Excel.');
+    } finally {
+      setImporting(false);
+      event.target.value = '';
+    }
+  };
+
+  const handleResetPassword = async () => {
+    if (!resetTarget) return;
+    setResetLoading(true);
+    setResetError('');
+    try {
+      const result = await apiJson(`/api/admin/users/${resetTarget.id}/reset-password`, {
+        method: 'POST',
+      });
+      setTemporaryPassword(result.data.temporary_password);
+    } catch (err) {
+      setResetError(err.message || 'Gagal mereset password.');
+    } finally {
+      setResetLoading(false);
     }
   };
 
@@ -92,7 +159,6 @@ export default function ManajemenUser() {
       prodi_id: prodiList.length > 0 ? prodiList[0].id : '',
       jabatan: 'Asisten Ahli',
       nim: '',
-      prodi: prodiList.length > 0 ? prodiList[0].nama_prodi : '',
       nama: '',
     });
     setIsModalOpen(true);
@@ -112,8 +178,8 @@ export default function ManajemenUser() {
       return;
     }
 
-    if (formData.password.length < 6) {
-      setFormError('Password minimal harus 6 karakter.');
+    if (formData.password.length < 8) {
+      setFormError('Password minimal harus 8 karakter.');
       return;
     }
 
@@ -123,8 +189,8 @@ export default function ManajemenUser() {
         return;
       }
     } else if (selectedRole === 'mahasiswa') {
-      if (!formData.nim || !formData.nama) {
-        setFormError('NIM dan Nama Lengkap wajib diisi untuk Mahasiswa.');
+      if (!formData.nim || !formData.nama || !formData.prodi_id) {
+        setFormError('NIM, Nama Lengkap, dan Program Studi wajib diisi untuk Mahasiswa.');
         return;
       }
     }
@@ -144,7 +210,7 @@ export default function ManajemenUser() {
         payload.jabatan = formData.jabatan;
       } else if (selectedRole === 'mahasiswa') {
         payload.nim = formData.nim;
-        payload.prodi = formData.prodi || (prodiList.find(p => p.id === Number(formData.prodi_id))?.nama_prodi || '');
+        payload.prodi_id = formData.prodi_id;
       }
 
       const res = await apiJson('/api/admin/users', {
@@ -182,14 +248,6 @@ export default function ManajemenUser() {
     }
   };
 
-  // Helper counters
-  const counts = {
-    all: users.length,
-    mahasiswa: users.filter((u) => u.role === 'mahasiswa').length,
-    dosen: users.filter((u) => u.role === 'dosen').length,
-    admin: users.filter((u) => u.role === 'admin').length,
-  };
-
   return (
     <div style={{ maxWidth: '1200px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
       {/* Header section */}
@@ -217,36 +275,73 @@ export default function ManajemenUser() {
             </h1>
           </div>
           <p style={{ margin: 0, fontSize: '14px', color: theme.colors.onSurfaceVariant }}>
-            Tambah akun baru dan kelola hak akses Mahasiswa, Dosen, serta Administrator
+            Buat akun Mahasiswa/Dosen, impor data Excel, dan bantu reset password.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenAddModal}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.5rem',
-            padding: '0.75rem 1.4rem',
-            borderRadius: theme.borderRadius.full,
-            border: 'none',
-            background: theme.gradients.primaryCta,
-            color: '#fff',
-            fontSize: '14px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: theme.shadows.btnPrimary,
-            transition: 'transform 0.15s ease',
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
-          onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-        >
-          <span className="material-symbols-outlined" style={{ fontSize: '20px' }}>
-            person_add
-          </span>
-          <span>Tambah Pengguna</span>
-        </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.55rem' }}>
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+              padding: '0.7rem 0.9rem', borderRadius: theme.borderRadius.full,
+              border: `1px solid ${theme.colors.outlineVariant}`,
+              backgroundColor: theme.colors.surfaceContainerLowest,
+              color: theme.colors.primary, fontSize: '13px', fontWeight: 700, cursor: 'pointer',
+            }}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>download</span>
+            Template Excel
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".xlsx,.xls"
+            onChange={handleImportFile}
+            style={{ display: 'none' }}
+          />
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={importing}
+            style={{
+              display: 'inline-flex', alignItems: 'center', gap: '0.4rem',
+              padding: '0.7rem 0.9rem', borderRadius: theme.borderRadius.full,
+              border: `1px solid ${theme.colors.outlineVariant}`,
+              backgroundColor: theme.colors.surfaceContainerLowest,
+              color: theme.colors.onSurfaceVariant, fontSize: '13px', fontWeight: 700,
+              cursor: importing ? 'wait' : 'pointer', opacity: importing ? 0.65 : 1,
+            }}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: '18px' }}>upload_file</span>
+            {importing ? 'Mengimpor...' : 'Impor Excel'}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenAddModal}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.5rem',
+              padding: '0.75rem 1.4rem',
+              borderRadius: theme.borderRadius.full,
+              border: 'none',
+              background: theme.gradients.primaryCta,
+              color: '#fff',
+              fontSize: '14px',
+              fontWeight: 700,
+              cursor: 'pointer',
+              boxShadow: theme.shadows.btnPrimary,
+              transition: 'transform 0.15s ease',
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-1px)')}
+            onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
+          >
+            <span className="material-symbols-outlined" style={{ fontSize: '20px' }}>person_add</span>
+            <span>Tambah Pengguna</span>
+          </button>
+        </div>
       </div>
 
       {/* Notifications */}
@@ -292,6 +387,30 @@ export default function ManajemenUser() {
           </span>
           <span>{error}</span>
         </div>
+      )}
+
+      {importResults?.gagal?.length > 0 && (
+        <div
+          role="alert"
+          style={{
+            padding: '1rem 1.25rem',
+            borderRadius: theme.borderRadius.default,
+            backgroundColor: theme.colors.errorContainer,
+            color: theme.colors.onErrorContainer,
+          }}
+        >
+          <strong>Baris yang tidak berhasil diimpor:</strong>
+          <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.25rem' }}>
+            {importResults.gagal.map((row) => (
+              <li key={`${row.baris}-${row.alasan}`}>Baris {row.baris}: {row.alasan}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {importResults && (
+        <p style={{ margin: '-0.75rem 0 0', fontSize: '12px', color: theme.colors.onSurfaceVariant }}>
+          Impor hanya menambahkan akun baru; akun yang sudah ada tidak diubah. Hapus file Excel yang berisi password setelah digunakan.
+        </p>
       )}
 
       {/* Filters & Search */}
@@ -461,13 +580,14 @@ export default function ManajemenUser() {
               <tbody>
                 {users.map((u) => {
                   const isCurrent = currentUser?.id === u.id;
+                  const canManageAccount = ['dosen', 'mahasiswa'].includes(u.role);
                   let roleBadgeStyle = {
                     bg: '#dbeafe',
                     text: '#1e40af',
                     icon: 'co_present',
                     label: 'Dosen',
                   };
-                  if (u.role === 'admin') {
+                  if (['superadmin', 'admin_kampus', 'admin_prodi'].includes(u.role)) {
                     roleBadgeStyle = {
                       bg: '#f3e8ff',
                       text: '#6b21a8',
@@ -568,7 +688,7 @@ export default function ManajemenUser() {
                       {/* Prodi / Jabatan */}
                       <td style={{ padding: '0.9rem 1.25rem' }}>
                         <div style={{ color: theme.colors.onSurface, fontWeight: 500 }}>
-                          {u.nama_prodi || u.mahasiswa_prodi || (u.role === 'admin' ? 'Sistem Administrator' : '-')}
+                          {u.nama_prodi || u.mahasiswa_prodi || (['superadmin', 'admin_kampus', 'admin_prodi'].includes(u.role) ? 'Administrator' : '-')}
                         </div>
                         {u.dosen_jabatan && (
                           <div style={{ fontSize: '12px', color: theme.colors.onSurfaceVariant }}>
@@ -588,19 +708,48 @@ export default function ManajemenUser() {
 
                       {/* Actions */}
                       <td style={{ padding: '0.9rem 1.25rem', textAlign: 'right' }}>
+                        {['dosen', 'mahasiswa'].includes(u.role) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetTarget(u);
+                              setTemporaryPassword('');
+                              setResetError('');
+                            }}
+                            title="Buat password sementara"
+                            aria-label={`Reset password ${u.nama}`}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              cursor: 'pointer',
+                              color: theme.colors.primary,
+                              padding: '6px',
+                              borderRadius: '50%',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <span className="material-symbols-outlined" style={{ fontSize: '19px' }}>
+                              lock_reset
+                            </span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(u)}
-                          disabled={isCurrent}
-                          title={isCurrent ? 'Anda tidak dapat menghapus akun sendiri' : 'Hapus pengguna'}
+                          disabled={isCurrent || !canManageAccount}
+                          title={isCurrent
+                            ? 'Anda tidak dapat menghapus akun sendiri'
+                            : canManageAccount ? 'Hapus pengguna' : 'Kelola akun administrator melalui Manajemen Akses'}
                           style={{
                             background: 'transparent',
                             border: 'none',
-                            cursor: isCurrent ? 'not-allowed' : 'pointer',
-                            color: isCurrent ? theme.colors.outlineVariant : theme.colors.error,
+                            cursor: isCurrent || !canManageAccount ? 'not-allowed' : 'pointer',
+                            color: isCurrent || !canManageAccount ? theme.colors.outlineVariant : theme.colors.error,
                             padding: '6px',
                             borderRadius: '50%',
-                            opacity: isCurrent ? 0.3 : 1,
+                            opacity: isCurrent || !canManageAccount ? 0.3 : 1,
                             display: 'inline-flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -751,7 +900,6 @@ export default function ManajemenUser() {
                   {[
                     { key: 'mahasiswa', label: 'Mahasiswa', icon: 'school' },
                     { key: 'dosen', label: 'Dosen', icon: 'co_present' },
-                    { key: 'admin', label: 'Admin', icon: 'admin_panel_settings' },
                   ].map((r) => (
                     <button
                       key={r.key}
@@ -819,7 +967,7 @@ export default function ManajemenUser() {
                     name="password"
                     value={formData.password}
                     onChange={handleFormChange}
-                    placeholder="Min 6 karakter"
+                    placeholder="Min 8 karakter"
                     required
                     style={{
                       width: '100%',
@@ -982,8 +1130,8 @@ export default function ManajemenUser() {
                         Program Studi
                       </label>
                       <select
-                        name="prodi"
-                        value={formData.prodi}
+                        name="prodi_id"
+                        value={formData.prodi_id}
                         onChange={handleFormChange}
                         style={{
                           width: '100%',
@@ -998,7 +1146,7 @@ export default function ManajemenUser() {
                         }}
                       >
                         {prodiList.map((p) => (
-                          <option key={p.id} value={p.nama_prodi}>
+                          <option key={p.id} value={p.id}>
                             {p.nama_prodi}
                           </option>
                         ))}
@@ -1031,30 +1179,6 @@ export default function ManajemenUser() {
                     />
                   </div>
                 </>
-              )}
-
-              {/* Admin Specific Fields */}
-              {selectedRole === 'admin' && (
-                <div>
-                  <div
-                    style={{
-                      padding: '0.85rem 1rem',
-                      backgroundColor: theme.colors.primaryFixed,
-                      borderRadius: theme.borderRadius.default,
-                      fontSize: '13px',
-                      color: theme.colors.onPrimaryFixed,
-                      display: 'flex',
-                      gap: '0.5rem',
-                    }}
-                  >
-                    <span className="material-symbols-outlined" style={{ fontSize: '20px' }}>
-                      shield
-                    </span>
-                    <span>
-                      Akun Administrator memiliki otoritas penuh untuk mengelola master data gedung, jadwal, dosen, dan pengguna sistem.
-                    </span>
-                  </div>
-                </div>
               )}
 
               {/* Modal Buttons */}
@@ -1111,6 +1235,102 @@ export default function ManajemenUser() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {resetTarget && (
+        <div
+          style={{
+            position: 'fixed', inset: 0, zIndex: 1000,
+            display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
+            backgroundColor: 'rgba(17, 28, 45, 0.5)', backdropFilter: 'blur(5px)',
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            style={{
+              width: '100%', maxWidth: '440px', padding: '1.75rem',
+              borderRadius: theme.borderRadius.xl,
+              backgroundColor: theme.colors.surfaceContainerLowest,
+              boxShadow: theme.shadows.cardElevated,
+            }}
+          >
+            <h3 style={{ margin: '0 0 0.65rem', fontSize: '18px', color: theme.colors.onSurface }}>
+              {temporaryPassword ? 'Password sementara dibuat' : 'Reset password pengguna?'}
+            </h3>
+            <p style={{ margin: '0 0 1rem', color: theme.colors.onSurfaceVariant, fontSize: '14px' }}>
+              Akun: <strong>{resetTarget.nama}</strong> ({resetTarget.email})
+            </p>
+            {temporaryPassword ? (
+              <>
+                <p style={{ fontSize: '13px', color: theme.colors.onSurfaceVariant }}>
+                  Password ini hanya ditampilkan sekarang. Sampaikan secara pribadi kepada pengguna dan minta mereka menggantinya setelah login.
+                </p>
+                <input
+                  type="text"
+                  readOnly
+                  value={temporaryPassword}
+                  onFocus={(event) => event.target.select()}
+                  aria-label="Password sementara"
+                  style={{
+                    width: '100%', boxSizing: 'border-box', padding: '0.8rem',
+                    borderRadius: theme.borderRadius.default,
+                    border: `1px solid ${theme.colors.outlineVariant}`,
+                    backgroundColor: theme.colors.surfaceContainerLow,
+                    color: theme.colors.onSurface, fontFamily: 'monospace', fontSize: '16px',
+                  }}
+                />
+              </>
+            ) : (
+              <p style={{ fontSize: '14px', color: theme.colors.onSurfaceVariant }}>
+                Password lama tidak dapat dipulihkan. Sistem akan menggantinya dengan password sementara baru.
+              </p>
+            )}
+            {resetError && (
+              <div role="alert" style={{
+                marginTop: '0.75rem', padding: '0.7rem',
+                borderRadius: theme.borderRadius.default,
+                backgroundColor: theme.colors.errorContainer, color: theme.colors.onErrorContainer,
+                fontSize: '13px',
+              }}>
+                {resetError}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.25rem' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setResetTarget(null);
+                  setTemporaryPassword('');
+                  setResetError('');
+                }}
+                style={{
+                  flex: 1, padding: '0.7rem', borderRadius: theme.borderRadius.default,
+                  border: `1px solid ${theme.colors.outlineVariant}`,
+                  backgroundColor: 'transparent', color: theme.colors.onSurfaceVariant,
+                  fontWeight: 700, cursor: 'pointer',
+                }}
+              >
+                {temporaryPassword ? 'Tutup' : 'Batal'}
+              </button>
+              {!temporaryPassword && (
+                <button
+                  type="button"
+                  onClick={handleResetPassword}
+                  disabled={resetLoading}
+                  style={{
+                    flex: 1, padding: '0.7rem', borderRadius: theme.borderRadius.default,
+                    border: 'none', background: theme.gradients.primaryCta, color: '#fff',
+                    fontWeight: 700, cursor: resetLoading ? 'wait' : 'pointer',
+                    opacity: resetLoading ? 0.7 : 1,
+                  }}
+                >
+                  {resetLoading ? 'Memproses...' : 'Buat Password Sementara'}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

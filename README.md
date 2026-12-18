@@ -58,6 +58,18 @@ Seluruh pencarian dan API data kampus memerlukan sesi; lingkup kampus/unit diamb
 dari akun tersimpan di server, bukan dari `campus_id` yang dikirim klien.
 Semua role dapat mengganti password sendiri melalui menu **Ubah Password**.
 
+Admin dapat membuat akun dosen/mahasiswa melalui **Manajemen Pengguna** atau
+mengimpor maksimal 500 akun baru dari Excel. Unduh `template_akun_lectura.xlsx`
+dari halaman tersebut untuk melihat format kolom dan petunjuknya. Impor hanya
+membuat akun baru; email atau NIP/NIM yang sudah terdaftar dilaporkan sebagai
+baris gagal dan tidak menimpa akun. Password awal minimum 8 karakter dan wajib
+diberikan kepada pengguna melalui saluran pribadi.
+
+Jika pengguna lupa password, admin dapat memilih aksi reset pada akun dosen atau
+mahasiswa. Sistem membuat password sementara acak dan hanya menampilkannya sekali;
+admin perlu menyampaikannya secara pribadi dan meminta pengguna mengganti password
+setelah login. File Excel berisi password harus disimpan dan dihapus secara aman.
+
 Untuk instalasi baru, jalankan skrip database `01_ddl_lectura.sql`,
 `02_dummy_data.sql` (opsional), `04_views_sp_triggers.sql`,
 `05_migration_gps_consent.sql`, `07_migration_multi_campus.sql`, lalu
